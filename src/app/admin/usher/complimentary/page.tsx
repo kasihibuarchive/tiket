@@ -16,7 +16,7 @@ import {
 import {
   Send, Loader2, Ticket, Users, X, MapPin, Clock, Mail,
   AlertCircle, CheckCircle2, Calendar, Zap, Image,
-  CalendarDays, CalendarRange,
+  CalendarDays, CalendarRange, ArrowRight,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatShortDate, formatEventDateTime } from '@/lib/date'
@@ -76,7 +76,7 @@ interface SeatMapInfo {
 
 // ─── Steps ───────────────────────────────────────────────────────────────────
 
-const STEPS = ['Pilih Event', 'Detail Tamu', 'Pilih Kursi'] as const
+const STEPS = ['Pilih Event', 'Pilih Kursi', 'Nama & Simpan'] as const
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
@@ -466,8 +466,10 @@ export default function OTSTicketPage() {
         setFestivalQty(1)
         setSelectedGaZone('')
         setGaQuantity(1)
-        setCurrentStep(0)
-        setSelectedEventId('')
+        // Flow cepat OTS: event tetap terpilih, balik ke langkah kursi —
+        // pemesan berikutnya tinggal pilih kursi + isi nama.
+        setCurrentStep(1)
+        fetchSeatsForEvent(selectedEventId, selectedShowDateId || undefined)
         // Refresh history
         const recentRes = await fetch('/api/admin/tickets/complimentary')
         if (recentRes.ok) {
@@ -593,65 +595,8 @@ export default function OTSTicketPage() {
             </div>
           )}
 
-          {/* Step 1: Detail Tamu */}
+          {/* Step 1: Pilih Kursi */}
           {currentStep === 1 && (
-            <div className="space-y-5 py-2">
-              <div className="space-y-3">
-                <Label className="text-sm font-medium flex items-center gap-2"><Users className="w-4 h-4 text-gold" />Informasi Tamu</Label>
-                <div className="space-y-1.5 max-w-md">
-                  <Label className="text-xs text-muted-foreground">Nama <span className="text-danger">*</span></Label>
-                  <Input value={guestName} onChange={(e) => setGuestName(e.target.value)} placeholder="Nama pembeli" className="bg-white" autoFocus />
-                </div>
-                <div className="space-y-1.5 max-w-md">
-                  <Label className="text-xs text-muted-foreground">Email <span className="text-muted-foreground/70">(opsional)</span></Label>
-                  <Input
-                    type="email"
-                    value={guestEmail}
-                    onChange={(e) => setGuestEmail(e.target.value)}
-                    placeholder="email@contoh.com (untuk kirim e-ticket)"
-                    className="bg-white"
-                  />
-                  <p className="text-[10px] text-muted-foreground/70">
-                    Kalau diisi, e-ticket + QR akan otomatis dikirim ke email ini. Kosongkan untuk tiket walk-in (OTS).
-                  </p>
-                </div>
-                <div className="space-y-1.5 max-w-md">
-                  <Label className="text-xs text-muted-foreground">No. WhatsApp <span className="text-muted-foreground/70">(opsional)</span></Label>
-                  <Input
-                    type="tel"
-                    value={guestPhone}
-                    onChange={(e) => setGuestPhone(e.target.value)}
-                    placeholder="08xxxxxxxxxx"
-                    className="bg-white"
-                  />
-                </div>
-              </div>
-
-              {selectedEvent && (
-                <div className="bg-muted/20 rounded-lg p-3 text-xs text-muted-foreground">
-                  <span className="font-medium text-charcoal">Event: </span>{selectedEvent.title}
-                  <span className="mx-2">·</span>
-                  {formatEventDateTime(selectedEvent.showDate)}
-                  <span className="mx-2">·</span>
-                  {selectedEvent.location}
-                </div>
-              )}
-
-              <div className="flex items-center gap-3 justify-between">
-                <Button variant="outline" onClick={() => goToStep(0)}>Kembali</Button>
-                <Button
-                  disabled={!guestName}
-                  onClick={() => { fetchSeatsForEvent(selectedEventId, selectedShowDateId || undefined); goToStep(2) }}
-                  className="bg-charcoal hover:bg-charcoal/90 text-gold"
-                >
-                  Pilih Kursi
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {/* Step 2: Pilih Kursi */}
-          {currentStep === 2 && (
             <div className="space-y-4 py-2">
               {/* Show date tabs — hidden for FESTIVAL mode (paket festival carry their own applicableDayIds metadata) */}
               {!isFestivalMode && showDates.length > 1 && (
@@ -1092,11 +1037,69 @@ export default function OTSTicketPage() {
 
               <Separator />
 
-              {/* Summary */}
+              <div className="flex items-center gap-3 justify-between">
+                <Button variant="outline" onClick={() => goToStep(0)}>Kembali</Button>
+                <Button
+                  onClick={() => goToStep(2)}
+                  disabled={isFestivalMode ? (!selectedFestivalPkg || festivalQty < 1) : selectedSeats.length === 0}
+                  className="bg-charcoal hover:bg-charcoal/90 text-gold min-w-[180px]"
+                >
+                  Lanjut: Isi Nama <ArrowRight className="w-4 h-4 ml-2" />
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 2: Nama & Simpan — flow baru OTS: kursi dulu, nama terakhir */}
+          {currentStep === 2 && (
+            <div className="space-y-5 py-2">
+              <div className="space-y-3">
+                <Label className="text-sm font-medium flex items-center gap-2"><Users className="w-4 h-4 text-gold" />Nama Pemesan</Label>
+                <div className="space-y-1.5 max-w-md">
+                  <Input value={guestName} onChange={(e) => setGuestName(e.target.value)} placeholder="Nama pembeli" className="bg-white" autoFocus />
+                </div>
+              </div>
+
+              <div className="space-y-1.5 max-w-md">
+                <Label className="text-xs text-muted-foreground">Email <span className="text-muted-foreground/70">(opsional)</span></Label>
+                <Input
+                  type="email"
+                  value={guestEmail}
+                  onChange={(e) => setGuestEmail(e.target.value)}
+                  placeholder="email@contoh.com (untuk kirim e-ticket)"
+                  className="bg-white"
+                />
+                <p className="text-[10px] text-muted-foreground/70">
+                  Kosongkan untuk tiket walk-in (OTS) — cukup nama saja.
+                </p>
+              </div>
+
+              <div className="space-y-1.5 max-w-md">
+                <Label className="text-xs text-muted-foreground">No. WhatsApp <span className="text-muted-foreground/70">(opsional)</span></Label>
+                <Input
+                  type="tel"
+                  value={guestPhone}
+                  onChange={(e) => setGuestPhone(e.target.value)}
+                  placeholder="08xxxxxxxxxx"
+                  className="bg-white"
+                />
+              </div>
+
+              {selectedEvent && (
+                <div className="bg-muted/20 rounded-lg p-3 text-xs text-muted-foreground">
+                  <span className="font-medium text-charcoal">Event: </span>{selectedEvent.title}
+                  <span className="mx-2">·</span>
+                  {formatEventDateTime(selectedEvent.showDate)}
+                  <span className="mx-2">·</span>
+                  {selectedEvent.location}
+                </div>
+              )}
+
+              {/* Ringkasan sebelum simpan */}
               <div className="bg-charcoal/5 rounded-xl p-4 space-y-2 text-xs">
                 <p className="font-medium text-charcoal text-sm">Ringkasan</p>
                 <div className="grid grid-cols-2 gap-2">
-                  <div><span className="text-muted-foreground">Nama:</span> <span className="font-medium">{guestName}</span></div>
+                  <div><span className="text-muted-foreground">Nama:</span> <span className="font-medium">{guestName || <span className="italic text-muted-foreground">belum diisi</span>}</span></div>
                   <div><span className="text-muted-foreground">Event:</span> <span className="font-medium">{selectedEvent?.title}</span></div>
                   <div className="col-span-2">
                     {isFestivalMode ? (
@@ -1105,9 +1108,8 @@ export default function OTSTicketPage() {
                         {selectedFestivalPkg ? (
                           <div className="flex flex-wrap items-center gap-1 mt-0.5">
                             <Badge className="bg-gold text-white text-[10px]">{selectedFestivalPkg.name}</Badge>
-                            <span className="text-muted-foreground">×</span>
+                            <span className="text-muted-foreground">x</span>
                             <Badge variant="secondary" className="text-[10px]">{festivalQty} tiket</Badge>
-                            <span className="text-muted-foreground ml-1">· Rp{(selectedFestivalPkg.price * festivalQty).toLocaleString('id-ID')}</span>
                           </div>
                         ) : (
                           <span className="text-muted-foreground italic ml-1">Belum dipilih</span>
@@ -1119,10 +1121,7 @@ export default function OTSTicketPage() {
                         <div className="flex flex-wrap gap-1 mt-0.5">
                           {selectedSeats.length > 0
                             ? selectedSeats.map((c) => <Badge key={c} className="bg-gold text-white text-[10px]">{c}</Badge>)
-                            : isNumberedSeatMap
-                              ? <span className="text-muted-foreground italic">Belum dipilih</span>
-                              : <span className="text-muted-foreground italic">Pilih zona & jumlah di atas</span>
-                          }
+                            : <span className="text-muted-foreground italic">Belum dipilih</span>}
                         </div>
                       </>
                     )}
@@ -1134,7 +1133,7 @@ export default function OTSTicketPage() {
                 <Button variant="outline" onClick={() => goToStep(1)}>Kembali</Button>
                 <Button
                   onClick={handleSubmit}
-                  disabled={isSubmitting || (isFestivalMode ? (!selectedFestivalPkg || festivalQty < 1) : selectedSeats.length === 0)}
+                  disabled={isSubmitting || !guestName.trim() || (isFestivalMode ? (!selectedFestivalPkg || festivalQty < 1) : selectedSeats.length === 0)}
                   className="bg-charcoal hover:bg-charcoal/90 text-gold min-w-[180px]"
                 >
                   {isSubmitting ? <><Loader2 className="w-4 h-4 mr-2 animate-spin" />{'Menyimpan...'}</> : <><Send className="w-4 h-4 mr-2" />Simpan Tiket</>}

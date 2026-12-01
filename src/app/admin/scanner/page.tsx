@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -10,10 +10,29 @@ import {
 } from '@/components/ui/dialog'
 import {
   QrCode, RotateCcw, LogIn, ArrowLeft, Loader2, CheckCircle, AlertTriangle, XCircle, Tag,
-  CalendarDays, Clock, RefreshCw, ShieldCheck, ShieldX, Sparkles,
+  CalendarDays, Clock, RefreshCw, ShieldCheck, ShieldX, Sparkles, Search, Users,
 } from 'lucide-react'
 
 type ScanResultState = 'SCANNING' | 'LOADING' | 'SUCCESS' | 'WARNING' | 'ERROR'
+
+// ── Mode List OTS: data pemesan on-the-spot untuk event terpilih ──
+interface OtsTicket {
+  id: string
+  transactionId: string
+  customerName: string
+  customerEmail: string
+  seatCodes: string
+  createdAt: string
+  checkedIn: boolean
+  checkInTime: string | null
+}
+
+interface EventOption {
+  id: string
+  title: string
+  showDate: string
+  location: string
+}
 
 interface PromoDetails {
   discountType: string
@@ -77,6 +96,18 @@ export default function UsherScannerPage() {
   const [overrideNote, setOverrideNote] = useState('')
   const scannerRef = useRef<any>(null)
   const scannerContainerRef = useRef<HTMLDivElement>(null)
+
+  // ── Mode: QR scanner (default) vs List OTS ──
+  const [mode, setMode] = useState<'SCAN' | 'OTS'>('SCAN')
+
+  // OTS state
+  const [otsEvents, setOtsEvents] = useState<EventOption[]>([])
+  const [otsEventId, setOtsEventId] = useState('')
+  const [otsTickets, setOtsTickets] = useState<OtsTicket[]>([])
+  const [otsLoading, setOtsLoading] = useState(false)
+  const [otsSearch, setOtsSearch] = useState('')
+  const [otsBusyTx, setOtsBusyTx] = useState<string | null>(null) // transactionId yang sedang diproses
+  const [otsMsg, setOtsMsg] = useState<{ txId: string; ok: boolean; msg: string } | null>(null)
 
   // Format promo description for display
   function formatPromoDescription(promo: PromoDetails): string {
@@ -233,13 +264,109 @@ export default function UsherScannerPage() {
     await performCheckIn(lastTransactionId, action, overrideNote)
   }
 
+  // ── Kamera hanya jalan di mode SCAN; pindah mode OTS = matikan kamera ──
+  // (effect ini juga yang start kamera saat pertama load — mode awal 'SCAN')
   useEffect(() => {
-    const timer = setTimeout(() => startScanner(), 500)
-    return () => {
-      clearTimeout(timer)
+    if (mode === 'OTS') {
       stopScanner()
+      // Load daftar event sekali saat masuk mode OTS
+      if (otsEvents.length === 0) {
+        fetch('/api/admin/events')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => setOtsEvents(d?.events || []))
+          .catch(() => {})
+      }
+    } else {
+      startScanner()
     }
-  }, [])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode])
+
+  // ── Fetch daftar pemesan OTS untuk event terpilih ──
+  async function fetchOtsTickets(eventId: string) {
+    if (!eventId) { setOtsTickets([]); return }
+    setOtsLoading(true)
+    try {
+      const res = await fetch(`/api/admin/tickets/complimentary?eventId=${eventId}`)
+      if (res.ok) {
+        const data = await res.json()
+        setOtsTickets(data.tickets || [])
+      } else {
+        setOtsTickets([])
+      }
+    } catch {
+      setOtsTickets([])
+    } finally {
+      setOtsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (mode === 'OTS' && otsEventId) fetchOtsTickets(otsEventId)
+  }, [otsEventId, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Check-in pemesan OTS by transactionId (tanpa QR) ──
+  async function otsCheckIn(txId: string) {
+    setOtsBusyTx(txId)
+    setOtsMsg(null)
+    try {
+      const res = await fetch('/api/check-in', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionId: txId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      const ok = data.status === 'SUCCESS'
+      setOtsMsg({
+        txId,
+        ok,
+        msg: ok
+          ? `${data.transaction?.customerName || txId} masuk ✓`
+          : data.message || 'Check-in gagal',
+      })
+      if (ok) fetchOtsTickets(otsEventId)
+    } catch {
+      setOtsMsg({ txId, ok: false, msg: 'Gagal menghubungi server' })
+    } finally {
+      setOtsBusyTx(null)
+    }
+  }
+
+  // ── Batalkan tiket OTS (kursi dibebaskan) ──
+  async function otsCancel(txId: string, name: string) {
+    if (!confirm(`Batalkan tiket OTS ${name} (${txId})?\nKursinya akan langsung dibebaskan.`)) return
+    setOtsBusyTx(txId)
+    setOtsMsg(null)
+    try {
+      const res = await fetch('/api/admin/tickets/complimentary', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transactionId: txId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      setOtsMsg({ txId, ok: res.ok, msg: data.message || data.error || (res.ok ? 'Dibatalkan' : 'Gagal') })
+      if (res.ok) fetchOtsTickets(otsEventId)
+    } catch {
+      setOtsMsg({ txId, ok: false, msg: 'Gagal menghubungi server' })
+    } finally {
+      setOtsBusyTx(null)
+    }
+  }
+
+  // Pencarian pemesan OTS: nama / kursi / TRX
+  const otsFiltered = useMemo(() => {
+    const q = otsSearch.trim().toLowerCase()
+    if (!q) return otsTickets
+    return otsTickets.filter((t) => {
+      let seats = ''
+      try { seats = JSON.parse(t.seatCodes).join(', ') } catch { seats = t.seatCodes }
+      return (
+        t.customerName.toLowerCase().includes(q) ||
+        t.transactionId.toLowerCase().includes(q) ||
+        seats.toLowerCase().includes(q)
+      )
+    })
+  }, [otsTickets, otsSearch])
 
   // ============================================================
   // RENDER
@@ -695,10 +822,172 @@ export default function UsherScannerPage() {
         </Button>
         <div>
           <h1 className="font-serif text-lg font-semibold">Scanner Tiket</h1>
-          <p className="text-white/50 text-xs">Arahkan QR Code ke kamera</p>
+          <p className="text-white/50 text-xs">
+            {mode === 'SCAN' ? 'Arahkan QR Code ke kamera' : 'Daftar pemesan OTS — check-in tanpa QR'}
+          </p>
+        </div>
+
+        {/* Mode switch: QR Scan ⇄ List OTS */}
+        <div className="ml-auto flex items-center bg-white/10 rounded-full p-1">
+          <button
+            onClick={() => setMode('SCAN')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              mode === 'SCAN' ? 'bg-gold text-charcoal' : 'text-white/60 hover:text-white'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" /> Scan QR
+          </button>
+          <button
+            onClick={() => setMode('OTS')}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+              mode === 'OTS' ? 'bg-gold text-charcoal' : 'text-white/60 hover:text-white'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" /> List OTS
+          </button>
         </div>
       </div>
 
+      {/* ── MODE: LIST OTS — pilih event, cari nama, check-in / batal ── */}
+      {mode === 'OTS' && (
+        <div className="flex-1 overflow-y-auto">
+          <div className="max-w-lg mx-auto w-full px-4 py-5 space-y-4">
+            {/* Pilih event */}
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Event</Label>
+              <select
+                value={otsEventId}
+                onChange={(e) => setOtsEventId(e.target.value)}
+                className="w-full h-10 rounded-lg border border-border/50 bg-white px-3 text-sm text-charcoal focus:outline-none focus:ring-2 focus:ring-gold/40"
+              >
+                <option value="">— Pilih event —</option>
+                {otsEvents.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Search */}
+            {otsEventId && (
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-3 text-muted-foreground" />
+                <Input
+                  value={otsSearch}
+                  onChange={(e) => setOtsSearch(e.target.value)}
+                  placeholder="Cari nama pemesan / kursi / TRX…"
+                  className="pl-9 h-10 bg-white"
+                />
+              </div>
+            )}
+
+            {/* Feedback check-in/batal terakhir */}
+            {otsMsg && (
+              <div
+                className={`rounded-lg px-3 py-2.5 text-sm font-medium ${
+                  otsMsg.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'
+                }`}
+              >
+                {otsMsg.msg}
+              </div>
+            )}
+
+            {/* List */}
+            {!otsEventId ? (
+              <p className="text-sm text-muted-foreground text-center py-8">
+                Pilih event dulu untuk melihat daftar pemesan OTS.
+              </p>
+            ) : otsLoading ? (
+              <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+                <Loader2 className="w-5 h-5 animate-spin text-gold" /> Memuat daftar…
+              </div>
+            ) : otsFiltered.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-8">
+                {otsSearch ? 'Tidak ada pemesan yang cocok.' : 'Belum ada tiket OTS untuk event ini.'}
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {/* Counter ringkas */}
+                <p className="text-xs text-muted-foreground">
+                  {otsFiltered.filter((t) => t.checkedIn).length}/{otsFiltered.length} sudah check-in
+                </p>
+                {otsFiltered.map((t) => {
+                  let seats = ''
+                  try { seats = JSON.parse(t.seatCodes).join(', ') } catch { seats = t.seatCodes }
+                  return (
+                    <div
+                      key={t.id}
+                      className="rounded-xl border border-border/50 bg-white p-3 flex items-center gap-3"
+                    >
+                      <div
+                        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                          t.checkedIn ? 'bg-emerald-100' : 'bg-gray-100'
+                        }`}
+                      >
+                        {t.checkedIn ? (
+                          <CheckCircle className="w-5 h-5 text-emerald-600" />
+                        ) : (
+                          <span className="text-xs font-bold text-gray-500">
+                            {t.customerName.slice(0, 2).toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-charcoal truncate">{t.customerName}</p>
+                        <p className="text-[11px] text-muted-foreground truncate">
+                          {seats || '—'} · {t.transactionId}
+                        </p>
+                        {t.checkedIn && t.checkInTime && (
+                          <p className="text-[10px] text-emerald-600">
+                            masuk {new Date(t.checkInTime).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        )}
+                      </div>
+                      {otsBusyTx === t.transactionId ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-gold" />
+                      ) : t.checkedIn ? (
+                        <Badge className="bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10px]">
+                          MASUK
+                        </Badge>
+                      ) : (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-xs"
+                            onClick={() => otsCheckIn(t.transactionId)}
+                            title="Tandai sudah check-in"
+                          >
+                            <LogIn className="w-3.5 h-3.5 mr-1" /> Check-In
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 text-xs text-red-600 border-red-200 hover:bg-red-50"
+                            onClick={() => otsCancel(t.transactionId, t.customerName)}
+                            title="Batalkan tiket OTS — kursi dibebaskan"
+                          >
+                            Batal
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+
+            <p className="text-[11px] text-muted-foreground text-center pt-2">
+              Pemesan OTS tanpa QR cukup sebut nama → cari di sini → Check-In.
+              Tombol Batal membebaskan kursi (tidak bisa untuk yang sudah masuk).
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODE: SCAN QR (default) ── */}
+      {mode === 'SCAN' && (
+        <>
       {/* Scanner Area */}
       <div className="flex-1 flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-sm">
@@ -729,6 +1018,8 @@ export default function UsherScannerPage() {
           QR Format: NAMA: ... | KURSI/FESTIVAL: ... | KODE TRX: ...
         </p>
       </div>
+        </>
+      )}
 
       {/* Override Note Dialog */}
       <Dialog open={overrideDialog !== null} onOpenChange={(open) => { if (!open) setOverrideDialog(null) }}>

@@ -30,40 +30,56 @@ async function generateUniqueCompTransactionId(): Promise<string> {
   return result!
 }
 
-// GET: Fetch recent complimentary tickets
-export async function GET() {
+// GET: Fetch recent complimentary tickets.
+// Optional ?eventId= — filter per event (dipakai scanner "List OTS" supaya
+// usher cuma liat pemesan OTS event yang sedang digelar, bukan semua event).
+export async function GET(request: NextRequest) {
   try {
+    const { searchParams } = new URL(request.url)
+    const eventId = searchParams.get('eventId') || undefined
+
+    const where = {
+      transactionId: { startsWith: 'COMP-' },
+      paymentStatus: 'PAID' as const,
+      totalAmount: 0,
+      ...(eventId ? { eventId } : {}),
+    }
+
     const tickets = await db.transaction.findMany({
-      where: {
-        transactionId: { startsWith: 'COMP-' },
-        paymentStatus: 'PAID',
-        totalAmount: 0,
-      },
+      where,
       orderBy: { createdAt: 'desc' },
       take: 50,
+      select: {
+        id: true,
+        transactionId: true,
+        eventId: true,
+        customerName: true,
+        customerEmail: true,
+        customerWa: true,
+        seatCodes: true,
+        showDateId: true,
+        createdAt: true,
+        checkInTime: true,
+        qrCodeUrl: true,
+      },
     })
 
     // Get event titles
     const eventIds = [...new Set(tickets.map((t) => t.eventId))]
-    const events = await db.event.findMany({
+    const events = eventIds.length > 0 ? await db.event.findMany({
       where: { id: { in: eventIds } },
       select: { id: true, title: true },
-    })
+    }) : []
     const eventMap: Record<string, string> = {}
     for (const e of events) eventMap[e.id] = e.title
 
-    const total = await db.transaction.count({
-      where: {
-        transactionId: { startsWith: 'COMP-' },
-        paymentStatus: 'PAID',
-        totalAmount: 0,
-      },
-    })
+    const total = await db.transaction.count({ where })
 
     const result = tickets.map((t) => ({
       ...t,
       eventTitle: eventMap[t.eventId] || 'Unknown',
       emailSent: !!t.qrCodeUrl, // If QR was generated, email was attempted
+      checkedIn: !!t.checkInTime,
     }))
 
     return NextResponse.json({ tickets: result, total })
@@ -71,6 +87,89 @@ export async function GET() {
     console.error('Error fetching complimentary tickets:', error)
     return NextResponse.json(
       { error: 'Failed to fetch complimentary tickets' },
+      { status: 500 }
+    )
+  }
+}
+
+// DELETE: Batalkan tiket OTS/komplimen (dipakai kalau pemesan batal/U-turn).
+// Kembalikan kursi INVITATION → AVAILABLE dan hapus transaksinya.
+// Tolak pembatalan kalau penonton sudah check-in (harus lewat admin biasa).
+export async function DELETE(request: NextRequest) {
+  try {
+    const body = await request.json()
+    const { transactionId } = body
+    if (!transactionId || !String(transactionId).startsWith('COMP-')) {
+      return NextResponse.json(
+        { error: 'transactionId tiket OTS (format COMP-XXXXXX) wajib diisi' },
+        { status: 400 }
+      )
+    }
+
+    const tx = await db.transaction.findUnique({
+      where: { transactionId },
+      select: {
+        id: true,
+        transactionId: true,
+        eventId: true,
+        customerName: true,
+        seatCodes: true,
+        showDateId: true,
+        checkInTime: true,
+        paymentStatus: true,
+        totalAmount: true,
+      },
+    })
+    if (!tx) {
+      return NextResponse.json({ error: 'Transaksi tidak ditemukan' }, { status: 404 })
+    }
+    if (tx.paymentStatus !== 'PAID' || tx.totalAmount !== 0) {
+      return NextResponse.json(
+        { error: 'Hanya tiket OTS/komplimen (Rp 0) yang bisa dibatalkan dari sini' },
+        { status: 400 }
+      )
+    }
+    if (tx.checkInTime) {
+      return NextResponse.json(
+        { error: 'Penonton sudah check-in — tidak bisa dibatalkan. Hubungi admin kalau perlu.' },
+        { status: 400 }
+      )
+    }
+
+    let seatCodes: string[] = []
+    try { seatCodes = JSON.parse(tx.seatCodes) } catch { seatCodes = [] }
+
+    // Bebaskan kursi INVITATION milik transaksi ini (match via seatCode + event;
+    // kursi GA on-the-fly ikut ter-bebaskan karena seatCode-nya sama).
+    if (seatCodes.length > 0) {
+      await db.seat.updateMany({
+        where: {
+          eventId: tx.eventId,
+          seatCode: { in: seatCodes },
+          status: 'INVITATION',
+        },
+        data: { status: 'AVAILABLE', lockedUntil: null, lockedBy: null },
+      })
+    }
+
+    // Hapus transaksi (TicketScan ikut terhapus via onDelete: Cascade)
+    await db.transaction.delete({ where: { id: tx.id } })
+
+    // Log aktivitas untuk audit
+    try {
+      const { getAdminFromRequest, logActivity } = await import('@/lib/activity-log')
+      const adminName = (await getAdminFromRequest(request)).adminName
+      await logActivity(request, 'COMPLIMENTARY_CANCEL', `Tiket OTS ${tx.transactionId} (${tx.customerName}) dibatalkan — kursi dibebaskan: ${seatCodes.join(', ') || '-'} [oleh ${adminName}]`)
+    } catch { /* non-critical */ }
+
+    return NextResponse.json({
+      success: true,
+      message: `Tiket OTS ${tx.transactionId} (${tx.customerName}) dibatalkan. Kursi dibebaskan: ${seatCodes.join(', ') || '-'}`,
+    })
+  } catch (error) {
+    console.error('Error cancelling complimentary ticket:', error)
+    return NextResponse.json(
+      { error: 'Gagal membatalkan tiket OTS' },
       { status: 500 }
     )
   }
