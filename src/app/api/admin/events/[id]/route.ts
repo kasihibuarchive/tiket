@@ -181,24 +181,30 @@ export async function PUT(
         priceCategories.map((pc: { name: string }) => pc.name?.toLowerCase()).filter(Boolean)
       )
 
-      // 1. Update existing categories (matched by name, preserve ID)
+      // 1. Update existing categories — match by id when the payload includes
+      // it (rename-safe: preserves the ID that seats/transactions reference),
+      // otherwise fall back to the legacy name match.
+      const matchedExistingIds = new Set<string>()
       for (const pc of priceCategories as Array<{
+        id?: string;
         name: string;
         price: number;
         colorCode: string;
         packageType?: string | null;
         applicableDayIds?: string | null;
       }>) {
-        const existing = existingByName.get(pc.name.toLowerCase())
+        const existingById = pc.id ? existingCats.find((c) => c.id === pc.id) : undefined
+        const existing = existingById ?? existingByName.get(pc.name.toLowerCase())
         // Build update data conditionally — only include festival fields if provided
         const updateData: any = { price: pc.price, colorCode: pc.colorCode }
         if (pc.packageType !== undefined) updateData.packageType = pc.packageType || null
         if (pc.applicableDayIds !== undefined) updateData.applicableDayIds = pc.applicableDayIds || null
 
         if (existing) {
+          matchedExistingIds.add(existing.id)
           await db.priceCategory.update({
             where: { id: existing.id },
-            data: updateData,
+            data: { ...updateData, name: pc.name },
           })
         } else {
           await db.priceCategory.create({
@@ -214,8 +220,12 @@ export async function PUT(
         }
       }
 
-      // 2. Delete removed categories — only if no seats reference them
-      const toDeleteCats = existingCats.filter((c) => !incomingNames.has(c.name.toLowerCase()))
+      // 2. Delete removed categories — skip ones matched/updated in step 1
+      // (a renamed category keeps its id but its OLD name is no longer in
+      // incomingNames), and only if no seats reference them.
+      const toDeleteCats = existingCats.filter(
+        (c) => !matchedExistingIds.has(c.id) && !incomingNames.has(c.name.toLowerCase())
+      )
       for (const cat of toDeleteCats) {
         const refCount = await db.seat.count({ where: { priceCategoryId: cat.id } })
         if (refCount > 0) {

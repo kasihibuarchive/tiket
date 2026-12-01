@@ -15,7 +15,7 @@ import { parseMapEmbedUrl, buildMapExternalLink } from '@/lib/map-utils'
 import { toDatetimeLocalValue, formatEventDate, formatEventTime } from '@/lib/date'
 import {
   Loader2, Save, ArrowLeft, Users, Star, Plus, Trash2, Edit, X, Check, MessageSquareQuote,
-  Link2, Copy, ExternalLink, MousePointerClick, Clock, MapPin, Search,
+  Link2, Copy, ExternalLink, MousePointerClick, Clock, MapPin, Search, Ticket,
 } from 'lucide-react'
 
 // ─── Types ────────────────────────────────────────────────────────
@@ -168,6 +168,8 @@ interface PriceCategoryData {
   name: string
   price: number
   colorCode: string
+  applicableDayIds?: string[] | null
+  packageType?: string | null
 }
 
 interface EventData {
@@ -485,6 +487,124 @@ export default function AdminEventEditPage() {
     createdAt: new Date().toISOString().slice(0, 10),
   })
 
+  // Kategori Tiket (PriceCategory) — inline editable. Saved via PUT with the
+  // FULL array; server matches rows by id (rename-safe: kursi/transaksi tetap
+  // nempel ke kategori yang sama walau namanya diganti).
+  const [cats, setCats] = useState<PriceCategoryData[]>([])
+  const [savingCatKey, setSavingCatKey] = useState<string | null>(null)
+  const [newCat, setNewCat] = useState({ name: '', price: '' })
+
+  function syncCatsFromEvent(ev: EventData | null | undefined): PriceCategoryData[] {
+    const fresh = (ev?.priceCategories || []).map(pc => ({
+      ...pc,
+      applicableDayIds: pc.applicableDayIds ?? null,
+      packageType: pc.packageType ?? null,
+    }))
+    setCats(fresh)
+    return fresh
+  }
+
+  function updateCatField(idx: number, field: 'name' | 'price' | 'colorCode', value: string) {
+    const updated = [...cats]
+    updated[idx] = {
+      ...updated[idx],
+      [field]: field === 'price' ? Number(value.replace(/[^0-9]/g, '')) : value,
+    }
+    setCats(updated)
+  }
+
+  function buildCatsPayload(rows: PriceCategoryData[]) {
+    return rows.map(p => ({
+      id: p.id,
+      name: p.name.trim(),
+      price: p.price,
+      colorCode: p.colorCode || '#8B8680',
+      ...(p.packageType !== undefined ? { packageType: p.packageType } : {}),
+      ...(p.applicableDayIds !== undefined
+        ? { applicableDayIds: p.applicableDayIds ? JSON.stringify(p.applicableDayIds) : null }
+        : {}),
+    }))
+  }
+
+  // PUT the full array; returns the freshly synced rows, or null on failure.
+  async function saveCats(rows: PriceCategoryData[]): Promise<PriceCategoryData[] | null> {
+    if (rows.some(r => !r.name.trim())) {
+      alert('Nama kategori tidak boleh kosong')
+      return null
+    }
+    const names = rows.map(r => r.name.trim().toLowerCase())
+    if (new Set(names).size !== names.length) {
+      alert('Ada dua kategori dengan nama yang sama — pakai nama unik')
+      return null
+    }
+    if (rows.some(r => Number.isNaN(r.price) || r.price < 0)) {
+      alert('Harga kategori tidak valid')
+      return null
+    }
+    setSavingCatKey('__all__')
+    try {
+      const res = await fetch(`/api/admin/events/${eventId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ priceCategories: buildCatsPayload(rows) }),
+      })
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}))
+        alert(d.error || 'Gagal menyimpan kategori tiket')
+        return null
+      }
+      // Re-fetch so created/deleted rows (and their server-side ids) stay in sync
+      const r2 = await fetch(`/api/admin/events/${eventId}`)
+      if (!r2.ok) return []
+      return syncCatsFromEvent((await r2.json()).event)
+    } catch {
+      alert('Gagal menyimpan kategori tiket')
+      return null
+    } finally {
+      setSavingCatKey(null)
+    }
+  }
+
+  async function handleSaveCat() {
+    if (await saveCats(cats)) alert('Kategori tiket tersimpan')
+  }
+
+  async function handleDeleteCat(idx: number) {
+    const row = cats[idx]
+    if (!confirm(`Hapus kategori "${row.name}"?`)) return
+    const fresh = await saveCats(cats.filter((_, i) => i !== idx))
+    // Server skips deletion when seats still reference the category —
+    // if the row is still in the fresh list, tell the admin why.
+    if (fresh && fresh.some(c => c.id === row.id)) {
+      alert(`Kategori "${row.name}" tidak bisa dihapus karena masih dipakai oleh kursi yang sudah ada.`)
+    }
+  }
+
+  async function handleAddCat() {
+    const name = newCat.name.trim()
+    if (!name) {
+      alert('Nama kategori wajib diisi')
+      return
+    }
+    const price = Number(newCat.price.replace(/[^0-9]/g, ''))
+    if (Number.isNaN(price) || price < 0) {
+      alert('Harga tidak valid')
+      return
+    }
+    if (cats.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+      alert('Nama kategori sudah ada')
+      return
+    }
+    const fresh = await saveCats([
+      ...cats,
+      { id: '', name, price, colorCode: '#8B8680', applicableDayIds: null, packageType: null },
+    ])
+    if (fresh) {
+      setNewCat({ name: '', price: '' })
+      alert('Kategori tiket ditambahkan')
+    }
+  }
+
   // ─── Fetch event data ──────────────────────────────────────────
   useEffect(() => {
     async function fetchEvent() {
@@ -528,6 +648,7 @@ export default function AdminEventEditPage() {
         // Parse cast & reviews
         setCast(safeParseArray<CastMember>(ev.castData, []))
         setReviews(safeParseArray<Review>(ev.reviewsData, []))
+        syncCatsFromEvent(ev)
       } catch (err) {
         console.error('Failed to fetch event:', err)
         setError('Gagal memuat data event')
@@ -955,6 +1076,117 @@ export default function AdminEventEditPage() {
                 </p>
               )}
             </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* ─── Kategori Tiket (Price Categories) Card ────────────────── */}
+      <Card className="border-border/50">
+        <CardHeader className="pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Ticket className="w-5 h-5 text-gold" />
+              <CardTitle className="font-serif text-lg text-charcoal">Kategori Tiket</CardTitle>
+            </div>
+            <Badge variant="outline" className="text-xs">{cats.length} kategori</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            Ubah nama, harga &amp; warna kategori tiket. Rename aman — kursi yang sudah terhubung ikut pindah namanya.
+            Hari berlaku (festival) diatur di halaman Seats.
+          </p>
+          {cats.length === 0 && (
+            <p className="text-sm text-muted-foreground italic">
+              Belum ada kategori — tambahkan di bawah, atau generate kursi dari seat map.
+            </p>
+          )}
+          <div className="space-y-2">
+            {cats.map((pc, idx) => (
+              <div key={pc.id || `new-${idx}`} className="flex flex-wrap items-center gap-2">
+                <input
+                  type="color"
+                  value={/^#[0-9a-fA-F]{6}$/.test(pc.colorCode) ? pc.colorCode : '#8B8680'}
+                  onChange={(e) => updateCatField(idx, 'colorCode', e.target.value)}
+                  className="h-8 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                  title="Warna kategori"
+                  aria-label={`Warna kategori ${pc.name}`}
+                />
+                <Input
+                  value={pc.name}
+                  onChange={(e) => updateCatField(idx, 'name', e.target.value)}
+                  className="h-9 w-40 sm:w-48"
+                  placeholder="Nama kategori"
+                  aria-label={`Nama kategori ${pc.name}`}
+                />
+                <div className="relative">
+                  <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">Rp</span>
+                  <Input
+                    value={String(pc.price)}
+                    onChange={(e) => updateCatField(idx, 'price', e.target.value)}
+                    className="h-9 w-28 pl-7"
+                    inputMode="numeric"
+                    placeholder="0"
+                    aria-label={`Harga kategori ${pc.name}`}
+                  />
+                </div>
+                {pc.applicableDayIds && pc.applicableDayIds.length > 0 ? (
+                  <Badge variant="outline" className="text-[10px] shrink-0" title="Berlaku untuk hari terpilih (festival)">
+                    {pc.packageType === 'FULL' || !pc.applicableDayIds.length
+                      ? 'FULL'
+                      : `${pc.applicableDayIds.length} hari`}
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" className="text-[10px] shrink-0">Semua hari</Badge>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSaveCat}
+                  disabled={savingCatKey !== null}
+                  className="h-9 shrink-0"
+                  title="Simpan semua kategori"
+                >
+                  {savingCatKey !== null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleDeleteCat(idx)}
+                  disabled={savingCatKey !== null}
+                  className="h-9 shrink-0 text-red-600 hover:text-red-700"
+                  title="Hapus kategori"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+
+          <Separator />
+
+          {/* Tambah kategori baru */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={newCat.name}
+              onChange={(e) => setNewCat({ ...newCat, name: e.target.value })}
+              className="h-9 w-40 sm:w-48"
+              placeholder="Nama kategori baru"
+            />
+            <div className="relative">
+              <span className="absolute left-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">Rp</span>
+              <Input
+                value={newCat.price}
+                onChange={(e) => setNewCat({ ...newCat, price: e.target.value })}
+                className="h-9 w-28 pl-7"
+                inputMode="numeric"
+                placeholder="0"
+              />
+            </div>
+            <Button size="sm" onClick={handleAddCat} disabled={savingCatKey !== null} className="h-9 shrink-0">
+              {savingCatKey !== null ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+              Tambah
+            </Button>
           </div>
         </CardContent>
       </Card>
