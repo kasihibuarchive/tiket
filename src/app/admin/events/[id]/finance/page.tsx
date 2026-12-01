@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import {
   ArrowLeft, Download, Printer, Ticket, Wallet, Receipt,
   ShoppingBag, MapPin, Calendar, CheckCircle2, Clock,
-  TrendingUp, CircleDollarSign, Users, CreditCard,
+  TrendingUp, CircleDollarSign, Users, CreditCard, ScanLine,
 } from 'lucide-react'
 
 const fmt = (n: number) => 'Rp ' + Math.round(n).toLocaleString('id-ID')
@@ -402,6 +402,12 @@ export default function EventFinancePage() {
           </div>
         </div>
         <div className="flex items-center gap-3">
+          {/* ── Link ke Statistik Check-In (halaman operasional terkait) ── */}
+          <Button variant="outline" size="sm" asChild className="h-8 text-xs">
+            <Link href={`/admin/events/${eventId}/check-in`}>
+              <ScanLine className="w-3.5 h-3.5 mr-1.5" /> Statistik Check-In
+            </Link>
+          </Button>
           {/* ── Kotor / Bersih Toggle ── */}
           <div className="flex items-center bg-muted rounded-full p-1 border border-border/50">
             <button

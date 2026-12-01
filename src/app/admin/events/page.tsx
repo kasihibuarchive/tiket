@@ -25,7 +25,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow
 } from '@/components/ui/table'
 import {
-  Plus, Edit, Trash2, LayoutGrid, Eye, EyeOff, Loader2, Calendar, X, Banknote, Map, CheckCircle2, Video, Smartphone, Users, RotateCcw, Star, Ticket, Lock, Unlock
+  Plus, Edit, Trash2, LayoutGrid, Eye, EyeOff, Loader2, Calendar, X, Banknote, Map, CheckCircle2, Video, Smartphone, Users, RotateCcw, Star, Ticket, Lock, Unlock, Wallet, ClipboardCheck
 } from 'lucide-react'
 import { Switch } from '@/components/ui/switch'
 
@@ -903,6 +903,28 @@ export default function AdminEventsPage() {
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center justify-end gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          asChild
+                          title="Laporan Keuangan"
+                        >
+                          <Link href={`/admin/events/${event.id}/finance`}>
+                            <Wallet className="w-3.5 h-3.5" />
+                          </Link>
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          asChild
+                          title="Statistik Check-In & Daftar Hadir"
+                        >
+                          <Link href={`/admin/events/${event.id}/check-in`}>
+                            <ClipboardCheck className="w-3.5 h-3.5" />
+                          </Link>
+                        </Button>
                         <Button
                           variant="ghost"
                           size="icon"
