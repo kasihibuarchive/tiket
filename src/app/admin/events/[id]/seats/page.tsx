@@ -1837,6 +1837,8 @@ export default function SeatEditorPage() {
   // - FESTIVAL events: seats have NO eventShowDateId — filter by whether the
   //   seat's priceCategory.applicableDayIds includes the selected day's id
   //   (or applicableDayIds is null = FULL pass, valid all days).
+  // Note: read the category id from BOTH priceCategoryId and priceCategory.id —
+  // older cached responses may only carry the priceCategory object.
   const seats = useMemo(() => {
     if (!activeShowDate) return allSeats
     const isFestival = eventInfo?.eventMode === 'FESTIVAL'
@@ -1845,8 +1847,9 @@ export default function SeatEditorPage() {
     }
     const pcMap = new Map(priceCategories.map(pc => [pc.id, pc]))
     return allSeats.filter(s => {
-      if (!s.priceCategoryId) return false
-      const pc = pcMap.get(s.priceCategoryId)
+      const seatPcId = s.priceCategoryId || s.priceCategory?.id || null
+      if (!seatPcId) return false
+      const pc = pcMap.get(seatPcId)
       if (!pc) return false
       if (!pc.applicableDayIds) return true // FULL pass
       return pc.applicableDayIds.includes(activeShowDate.id)

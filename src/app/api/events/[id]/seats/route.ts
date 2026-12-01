@@ -139,6 +139,7 @@ export async function GET(
         col: seat.col,
         zoneName: seat.zoneName,
         lockedUntil: seat.lockedUntil,
+        priceCategoryId: seat.priceCategoryId,
         priceCategory: seat.priceCategoryId ? (priceMap.get(seat.priceCategoryId) || null) : null,
         eventShowDateId: seat.eventShowDateId,
       }))
