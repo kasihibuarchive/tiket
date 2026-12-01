@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db, withDbRetry } from '@/lib/db'
+import { createSeatBackup } from '@/lib/seat-backup'
 
 /**
  * POST /api/admin/events/[id]/fix-seats
@@ -110,6 +111,8 @@ export async function POST(
     }
 
     // ─── EXECUTE CONSOLIDATION ────────────────────────────────────
+    // FTRN#5 safety net: snapshot before deleting duplicates / clearing dates
+    await createSeatBackup(id, 'FIX_SEATS')
     // Status priority: AVAILABLE > LOCKED_TEMPORARY > SOLD > others
     // (keep the most "available" record so inventory is preserved)
     const statusPriority: Record<string, number> = {

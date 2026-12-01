@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { logActivity } from '@/lib/activity-log'
+import { createSeatBackup } from '@/lib/seat-backup'
 
 export async function PUT(
   request: NextRequest,
@@ -19,6 +20,10 @@ export async function PUT(
     if (!event) {
       return NextResponse.json({ error: 'Event not found' }, { status: 404 })
     }
+
+    // FTRN#5 safety net: snapshot current statuses BEFORE the bulk overwrite,
+    // so an accidental full-reset save can be rolled back from the Seats page.
+    await createSeatBackup(id, 'SAVE_SEATS')
 
     // Process each seat — group by (status + priceCategoryId) for bulk updates
     const key = (s: Record<string, unknown>) =>
@@ -85,6 +90,9 @@ export async function DELETE(
     }
 
     await logActivity(request, 'DELETE_SEATS', `Menghapus semua kursi event "${event.title}"`)
+
+    // FTRN#5 safety net: snapshot before wiping everything
+    await createSeatBackup(id, 'DELETE_SEATS')
 
     // Delete all seats
     const result = await db.seat.deleteMany({ where: { eventId: id } })

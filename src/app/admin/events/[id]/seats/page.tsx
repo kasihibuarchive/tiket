@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import {
   Loader2, Save, Check, X, Lock, Crown, RotateCcw, Trash2, RefreshCw, CalendarDays,
   ImagePlus, Pencil, Plus, Trash2 as TrashIcon, Upload, Zap, Users, LockOpen, Ticket, MinusCircle,
-  AlertTriangle, GripVertical, ChevronUp, ChevronDown,
+  AlertTriangle, GripVertical, ChevronUp, ChevronDown, History, Undo2,
 } from 'lucide-react'
 import { StageRenderer, ObjectsOverlay } from '@/lib/stage-renderer'
 import { parseLayoutData, type ParsedLayout } from '@/lib/seat-layout'
@@ -137,6 +137,22 @@ function GaZoneManagementPanel({
   const [isReserving, setIsReserving] = useState<Record<string, boolean>>({})
   const [isReleasing, setIsReleasing] = useState<Record<string, boolean>>({})
   const [isZoneLocking, setIsZoneLocking] = useState<Record<string, boolean>>({})
+
+  // ─── Seat Backup state (FTRN#5 safety net) ────────────────────────────
+  const [seatBackups, setSeatBackups] = useState<
+    { id: string; reason: string; label?: string | null; seatCount: number; createdAt: string }[]
+  >([])
+  const [backupsLoaded, setBackupsLoaded] = useState(false)
+  const [showBackupPanel, setShowBackupPanel] = useState(false)
+  const [isCreatingBackup, setIsCreatingBackup] = useState(false)
+  const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null)
+  const [isDeletingBackupId, setIsDeletingBackupId] = useState<string | null>(null)
+
+  // Load backup list when the panel mounts
+  useEffect(() => {
+    fetchBackups()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eventId])
 
   // ─── Drag-to-reorder zones state ───────────────────────────────────
   const [draggedZoneIdx, setDraggedZoneIdx] = useState<number | null>(null)
@@ -439,6 +455,97 @@ function GaZoneManagementPanel({
       alert('Gagal terhubung ke server. Coba lagi.')
     } finally {
       setIsRestoringSeats(false)
+    }
+  }
+
+  // ─── Seat Backup handlers (FTRN#5 safety net) ──────────────────────────
+  const backupReasonLabels: Record<string, string> = {
+    GENERATE_SEATS: 'Otomatis — sebelum Generate Seats',
+    SAVE_SEATS: 'Otomatis — sebelum Simpan Kursi',
+    DELETE_SEATS: 'Otomatis — sebelum Hapus Semua Kursi',
+    FIX_SEATS: 'Otomatis — sebelum Fix Kursi',
+    RESTORE_SEATS: 'Otomatis — sebelum Restore Status',
+    MANUAL: 'Manual',
+  }
+
+  async function fetchBackups() {
+    try {
+      const res = await fetch(`/api/admin/events/${eventId}/seat-backups`)
+      if (!res.ok) return
+      const data = await res.json()
+      setSeatBackups(data.backups || [])
+      setBackupsLoaded(true)
+    } catch { /* panel tetap menampilkan state terakhir */ }
+  }
+
+  async function handleCreateBackup() {
+    const label = prompt('Label backup (opsional) — mis. "Sebelum re-layout zona festival"')
+    if (label === null) return
+    setIsCreatingBackup(true)
+    try {
+      const res = await fetch(`/api/admin/events/${eventId}/seat-backups`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label: label || undefined }),
+      })
+      const data = await res.json().catch(() => ({}))
+      alert(data.message || (res.ok ? 'Backup dibuat' : data.error || 'Gagal membuat backup'))
+      await fetchBackups()
+    } catch {
+      alert('Gagal membuat backup')
+    } finally {
+      setIsCreatingBackup(false)
+    }
+  }
+
+  async function handleRestoreBackup(b: { id: string; createdAt: string; seatCount: number }) {
+    const ok = confirm(
+      'Restore Status Kursi dari Backup?\n\n' +
+        `Backup: ${new Date(b.createdAt).toLocaleString('id-ID')}\n` +
+        `Jumlah kursi di backup: ${b.seatCount}\n\n` +
+        'Semua kursi di backup dikembalikan ke status/kode/posisi/kategori saat itu.\n' +
+        'Kursi yang ada sekarang tapi tidak ada di backup TIDAK dihapus.\n' +
+        '(Kondisi kursi saat ini di-snapshot otomatis dulu, jadi hasil restore juga bisa di-undo.)\n\n' +
+        'Lanjutkan?'
+    )
+    if (!ok) return
+    setRestoringBackupId(b.id)
+    try {
+      const res = await fetch(`/api/admin/events/${eventId}/seat-backups/${b.id}/restore`, {
+        method: 'POST',
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        alert(data.error || 'Gagal restore backup')
+        return
+      }
+      alert(data.message || 'Restore selesai')
+      // Seats just changed server-side — full reload keeps every panel in sync
+      // (same pattern as zone ops above, which all use onRefresh?.())
+      onRefresh?.()
+      await fetchBackups()
+    } catch {
+      alert('Gagal restore backup')
+    } finally {
+      setRestoringBackupId(null)
+    }
+  }
+
+  async function handleDeleteBackup(b: { id: string; createdAt: string; seatCount: number }) {
+    if (!confirm(`Hapus backup ${new Date(b.createdAt).toLocaleString('id-ID')} (${b.seatCount} kursi)?`)) return
+    setIsDeletingBackupId(b.id)
+    try {
+      const res = await fetch(`/api/admin/events/${eventId}/seat-backups/${b.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        alert(data.error || 'Gagal menghapus backup')
+        return
+      }
+      await fetchBackups()
+    } catch {
+      alert('Gagal menghapus backup')
+    } finally {
+      setIsDeletingBackupId(null)
     }
   }
 
@@ -1451,8 +1558,8 @@ function GaZoneManagementPanel({
                       <p className="text-[10px] text-muted-foreground">Ditutup</p>
                     </div>
                     <div>
-                      <p className="text-lg font-bold text-gray-500">{stats.unavailable || 0}</p>
-                      <p className="text-[10px] text-muted-foreground">Ditutup</p>
+                      <p className="text-lg font-bold text-gray-400">{stats.locked || 0}</p>
+                      <p className="text-[10px] text-muted-foreground">Terkunci</p>
                     </div>
                   </div>
                   {/* Progress bar */}
@@ -1698,6 +1805,88 @@ function GaZoneManagementPanel({
               )}
             </Button>
           </div>
+        </CardContent>
+      </Card>
+
+      {/* 4.5 Backup & Restore Kursi (FTRN#5 safety net) — snapshot otomatis
+          sebelum operasi massal; restore mengembalikan status/kode/posisi
+          persis seperti saat backup dibuat, referensi transaksi tetap valid. */}
+      <Card className="border-border/50">
+        <CardContent className="p-6">
+          <button
+            type="button"
+            onClick={() => {
+              setShowBackupPanel(v => !v)
+              if (!backupsLoaded) fetchBackups()
+            }}
+            className="flex items-center gap-2 w-full text-left"
+          >
+            <History className="w-4 h-4 text-gold" />
+            <h2 className="font-serif text-lg font-semibold text-charcoal">Backup &amp; Restore Kursi</h2>
+            <Badge variant="secondary" className="text-xs">{seatBackups.length} snapshot</Badge>
+            <span className="ml-auto text-xs text-muted-foreground">{showBackupPanel ? '▲' : '▼'}</span>
+          </button>
+          <p className="text-xs text-muted-foreground mt-2">
+            Snapshot otomatis dibuat sebelum operasi berbahaya (Generate, Simpan, Hapus Semua, Fix, Restore Status).
+            Kalau kursi kehapus atau ke-reset, restore dari sini — status balik persis seperti sebelum operasi.
+          </p>
+          {showBackupPanel && (
+            <div className="mt-4 space-y-2">
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" onClick={handleCreateBackup} disabled={isCreatingBackup}>
+                  {isCreatingBackup ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Plus className="w-3.5 h-3.5 mr-1.5" />}
+                  Backup Sekarang
+                </Button>
+                <Button size="sm" variant="ghost" onClick={fetchBackups} className="text-xs">
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Refresh
+                </Button>
+              </div>
+              {!backupsLoaded && (
+                <p className="text-xs text-muted-foreground italic">Memuat backup…</p>
+              )}
+              {backupsLoaded && seatBackups.length === 0 && (
+                <p className="text-xs text-muted-foreground italic">
+                  Belum ada backup. Snapshot otomatis muncul di sini setelah operasi massal pertama.
+                </p>
+              )}
+              {seatBackups.map((b) => (
+                <div key={b.id} className="flex flex-wrap items-center gap-2 rounded-lg border border-border/50 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-charcoal truncate">
+                      {backupReasonLabels[b.reason] || b.reason}
+                      {b.label ? <span className="font-normal text-muted-foreground"> — {b.label}</span> : null}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {new Date(b.createdAt).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}
+                      {' · '}
+                      {b.seatCount.toLocaleString('id-ID')} kursi
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleRestoreBackup(b)}
+                    disabled={restoringBackupId !== null}
+                    className="border-blue-400 text-blue-700 hover:bg-blue-50 text-xs"
+                    title="Kembalikan semua kursi ke kondisi saat backup ini dibuat"
+                  >
+                    {restoringBackupId === b.id ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Undo2 className="w-3.5 h-3.5 mr-1.5" />}
+                    Restore
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => handleDeleteBackup(b)}
+                    disabled={restoringBackupId !== null || isDeletingBackupId !== null}
+                    className="text-red-600 hover:text-red-700 text-xs"
+                    title="Hapus backup ini"
+                  >
+                    {isDeletingBackupId === b.id ? <Loader2 className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
 

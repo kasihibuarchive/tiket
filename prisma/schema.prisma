@@ -106,6 +106,7 @@ model Event {
   // Relations
   reviews         Review[]
   shortLinks      ShortLink[]
+  seatBackups     SeatBackup[]
 }
 
 // =====================
@@ -197,6 +198,27 @@ model Seat {
   @@index([eventShowDateId])
   @@index([seatCode])
   @@index([zoneName])
+}
+
+// =====================
+// SEAT BACKUP — snapshot status kursi sebelum operasi massal
+// =====================
+// Auto-created before destructive seat operations (generate, delete-all,
+// bulk status save, fix, restore) so any disaster can be rolled back.
+// `snapshot` holds the FULL scalar rows (id preserved) — restoring upserts
+// by id so Seat references from Transaction stays intact.
+model SeatBackup {
+  id        String   @id @default(cuid())
+  eventId   String
+  reason    String   // GENERATE_SEATS | SAVE_SEATS | DELETE_SEATS | FIX_SEATS | RESTORE_SEATS | MANUAL
+  label     String?  // optional human note
+  seatCount Int
+  snapshot  Json     // array of seat rows: {id, seatCode, status, row, col, zoneName, priceCategoryId, eventShowDateId, lockedUntil, lockedBy}
+  createdAt DateTime @default(now())
+
+  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@index([eventId, createdAt])
 }
 
 // =====================

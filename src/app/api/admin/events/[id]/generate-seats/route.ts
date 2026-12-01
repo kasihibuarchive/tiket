@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { logActivity } from '@/lib/activity-log'
+import { createSeatBackup } from '@/lib/seat-backup'
 
 // ─── Helper: determine category from sections ─────────────────────────────
 
@@ -206,6 +207,12 @@ export async function POST(
     }
 
     // ─── Clean up existing seats if any (safety net) ────────────────────
+    // FTRN#5 safety net: snapshot all current seats BEFORE wiping them, so
+    // an accidental regenerate can always be rolled back from the Seats page.
+    const backup = await createSeatBackup(id, 'GENERATE_SEATS')
+    if (!backup.skipped) {
+      console.log(`[generate-seats] Auto-backup ${backup.seatCount} seats (${backup.id})`)
+    }
     await db.seat.deleteMany({ where: { eventId: id } })
 
     // Get price categories for this event

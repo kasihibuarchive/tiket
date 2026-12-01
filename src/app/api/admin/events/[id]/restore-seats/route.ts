@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db, withDbRetry } from '@/lib/db'
 import { logActivity } from '@/lib/activity-log'
+import { createSeatBackup } from '@/lib/seat-backup'
 
 /**
  * POST /api/admin/events/[id]/restore-seats
@@ -178,6 +179,9 @@ export async function POST(
     }
 
     // ─── 5. Execute updates in batches ──────────────────────────────
+    // FTRN#5 safety net: snapshot current statuses so this restore itself
+    // can be undone from the Seats page if the result is wrong.
+    await createSeatBackup(id, 'RESTORE_SEATS')
     let soldUpdated = 0
     let invitationUpdated = 0
     let soldCreated = 0
