@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
     let qrDataUrl = transaction.qrCodeUrl || ''
     if (!qrDataUrl || qrDataUrl === transactionId) {
       const qrText = 'NAMA: ' + transaction.customerName + ' | KURSI: ' + JSON.stringify(seatCodes) + ' | KODE TRX: ' + transaction.transactionId
-      qrDataUrl = await QRCode.toDataURL(qrText)
+      qrDataUrl = await QRCode.toDataURL(qrText, { width: 1024 })
 
       // Save QR code to transaction
       await db.transaction.update({

@@ -174,7 +174,7 @@ export async function GET(
                 seatCodes: transaction.seatCodes,
                 eventId: transaction.eventId,
               })
-              const qrDataUrl = await QRCode.toDataURL(qrText)
+              const qrDataUrl = await QRCode.toDataURL(qrText, { width: 1024 })
               await db.transaction.update({
                 where: { transactionId },
                 data: { qrCodeUrl: qrDataUrl },

@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
 
       // Generate QR code — content includes festival package info if applicable
       const qrText = await buildQrText(transaction)
-      const qrDataUrl = await QRCode.toDataURL(qrText)
+      const qrDataUrl = await QRCode.toDataURL(qrText, { width: 1024 })
       await db.transaction.update({
         where: { transactionId: transaction.transactionId },
         data: { qrCodeUrl: qrDataUrl },

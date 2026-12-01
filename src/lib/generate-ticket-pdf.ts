@@ -1,24 +1,28 @@
 import { jsPDF } from 'jspdf'
 import type { EmailTicketPayload, FestivalDayInfo } from '@/lib/festival-seats'
 
+/**
+ * E-Tiket PDF — layout Swiss (International Typographic Style).
+ *
+ * Prinsip desain: grid tegas, tipografi flush-left, hierarki kontras besar,
+ * satu warna aksen (gold), whitespace lega, garis rule tipis sebagai pemisah.
+ * QR sengaja dibuat BESAR (80mm) supaya bisa discan langsung dari layar HP
+ * tanpa zoom — keluhan utama pengguna sebelumnya (QR 38mm terlalu kecil).
+ */
+
 // Color palette
 const CHARCOAL = '#1a1a2e'
 const GOLD = '#C8A951'
-const CREAM = '#f9f7f4'
-const DARK_CHARCOAL = '#0f0f1e'
-const LIGHT_GOLD = '#e8d48b'
+const GRAY = '#8a8a8a'
+const LIGHT_RULE = '#d9d5cd'
+
+// Layout constants (A4 portrait: 210 × 297 mm)
+const MARGIN = 16
+const QR_SIZE = 80 // mm — besar supaya scan dari HP tanpa zoom
 
 // ── Helpers ────────────────────────────────────────────────────────
 
-function formatDateForPdf(iso: string | Date): string {
-  // "Sabtu, 5 Juli 2025"
-  return new Date(iso).toLocaleDateString('id-ID', {
-    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
-  })
-}
-
 function formatTimeForPdf(iso: string | Date): string {
-  // "19.00 WIB"
   return `${new Date(iso).toLocaleTimeString('id-ID', {
     hour: '2-digit', minute: '2-digit',
   })} WIB`
@@ -31,233 +35,227 @@ function formatDayShortForPdf(iso: string | Date): string {
   })
 }
 
+// Uppercase label dengan letter-spacing ala Swiss.
+// jsPDF mengabaikan charSpace saat menghitung align right/center — jadi
+// posisi dihitung manual (width teks + total letter-space) lalu digambar left.
+const CHAR_SPACE = 1.1
+
+function spacedWidth(doc: jsPDF, text: string): number {
+  return doc.getTextWidth(text) + Math.max(0, text.length - 1) * CHAR_SPACE
+}
+
+function label(doc: jsPDF, text: string, x: number, y: number, opts: { align?: 'left' | 'right' | 'center' } = {}) {
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(6.5)
+  doc.setTextColor(GRAY)
+  const t = text.toUpperCase()
+  const w = spacedWidth(doc, t)
+  let drawX = x
+  if (opts.align === 'right') drawX = x - w
+  if (opts.align === 'center') drawX = x - w / 2
+  doc.setCharSpace(CHAR_SPACE)
+  doc.text(t, drawX, y)
+  doc.setCharSpace(0)
+}
+
+// Shrink font until text fits maxWidth (untuk seat codes / nama panjang)
+function fitFont(doc: jsPDF, text: string, maxWidth: number, startSize: number, minSize = 8): number {
+  let size = startSize
+  doc.setFontSize(size)
+  while (size > minSize && doc.getTextWidth(text) > maxWidth) {
+    size -= 1
+    doc.setFontSize(size)
+  }
+  return size
+}
+
 // ── Main generator ─────────────────────────────────────────────────
 
 export async function generateTicketPdf(data: EmailTicketPayload): Promise<Buffer> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' })
   const pageW = doc.internal.pageSize.getWidth()
   const pageH = doc.internal.pageSize.getHeight()
+  const contentW = pageW - MARGIN * 2
+  const qrX = pageW - MARGIN - QR_SIZE
 
-  // ── Header band ──────────────────────────────────────────
-  doc.setFillColor(DARK_CHARCOAL)
-  doc.rect(0, 0, pageW, 52, 'F')
-
-  // Gold accent line at bottom of header
-  doc.setDrawColor(GOLD)
-  doc.setLineWidth(0.8)
-  doc.line(0, 52, pageW, 52)
-
-  // Brand text
+  // ── 1. Header: wordmark kiri, jenis dokumen kanan, rule gold ──
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(22)
-  doc.setTextColor(GOLD)
-  doc.text('TEATERAN', pageW / 2, 22, { align: 'center' })
+  doc.setFontSize(15)
+  doc.setTextColor(CHARCOAL)
+  doc.text('TEATERAN', MARGIN, 18)
 
-  doc.setFont('helvetica', 'normal')
-  doc.setFontSize(9)
-  doc.setTextColor(LIGHT_GOLD)
-  doc.text('E-TIKET RESMI  |  OFFICIAL E-TICKET', pageW / 2, 30, { align: 'center' })
+  label(doc, 'E-Tiket Resmi', pageW - MARGIN, 17, { align: 'right' })
 
-  // ── Event Title ──────────────────────────────────────────
-  const yStart = 62
+  doc.setDrawColor(GOLD)
+  doc.setLineWidth(0.9)
+  doc.line(MARGIN, 24, pageW - MARGIN, 24)
 
-  doc.setFontSize(9)
-  doc.setTextColor('#999999')
-  doc.text('PERTUNJUKAN', pageW / 2, yStart, { align: 'center' })
+  // ── 2. Judul event — besar, bold, flush-left ──
+  let y = 36
+
+  label(doc, 'Pertunjukan / Production', MARGIN, y)
+  y += 6
 
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(20)
+  doc.setFontSize(24)
   doc.setTextColor(CHARCOAL)
-  doc.text(data.eventName, pageW / 2, yStart + 10, { align: 'center' })
+  const titleLines = doc.splitTextToSize(data.eventName, contentW) as string[]
+  doc.text(titleLines, MARGIN, y + 6)
+  y += 6 + titleLines.length * 10
 
-  // Decorative gold line under title
-  const titleW = doc.getTextWidth(data.eventName)
-  doc.setDrawColor(GOLD)
-  doc.setLineWidth(0.3)
-  doc.line((pageW - titleW) / 2 - 8, yStart + 13, (pageW + titleW) / 2 + 8, yStart + 13)
+  // Bar aksen gold di bawah judul
+  doc.setFillColor(GOLD)
+  doc.rect(MARGIN, y + 2, 34, 1.6, 'F')
+  y += 12
 
-  // ── Event Details ────────────────────────────────────────
-  const detailY = yStart + 22
+  // ── 3. Meta grid: TANGGAL | BUKA PINTU | LOKASI ──
+  const colW = contentW / 3
+  const metaY = y
 
-  doc.setFont('helvetica', 'normal')
-  doc.setFontSize(10)
-  doc.setTextColor('#666666')
+  doc.setDrawColor(CHARCOAL)
+  doc.setLineWidth(0.35)
+  doc.line(MARGIN, metaY, pageW - MARGIN, metaY)
 
-  // Date
-  doc.setFontSize(8)
-  doc.setTextColor('#999999')
-  doc.text('TANGGAL', pageW / 2, detailY, { align: 'center' })
-  doc.setFontSize(11)
-  doc.setTextColor(CHARCOAL)
-  doc.text(data.showDate, pageW / 2, detailY + 7, { align: 'center' })
+  const metaCols: Array<{ labelText: string; value: string; gold?: boolean }> = [
+    { labelText: 'Tanggal / Date', value: data.showDate },
+    ...(data.openGate && !data.festivalDays
+      ? [{ labelText: 'Buka Pintu / Open Gate', value: `${data.openGate} WIB`, gold: true }]
+      : [{ labelText: 'Check-In', value: 'Mulai 1 jam sebelum tayang' }]),
+    { labelText: 'Lokasi / Venue', value: data.location },
+  ]
+  metaCols.forEach((col, i) => {
+    const x = MARGIN + i * colW
+    label(doc, col.labelText, x, metaY + 6)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(10.5)
+    doc.setTextColor(col.gold ? GOLD : CHARCOAL)
+    const lines = doc.splitTextToSize(col.value, colW - 8) as string[]
+    doc.text(lines, x, metaY + 12.5)
+  })
+  y = metaY + 12.5 + Math.max(
+    ...(metaCols.map((c) => {
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(10.5)
+      return (doc.splitTextToSize(c.value, colW - 8) as string[]).length
+    }))
+  ) * 5 + 8
 
-  // Open gate (regular tickets only — festival passes render per-day below)
-  let nextY = detailY + 16
-  if (data.openGate && !data.festivalDays) {
-    doc.setFontSize(8)
-    doc.setTextColor('#999999')
-    doc.text('BUKA PINTU / OPEN GATE', pageW / 2, nextY, { align: 'center' })
-    doc.setFontSize(11)
-    doc.setTextColor(GOLD)
-    doc.text(data.openGate + ' WIB', pageW / 2, nextY + 7, { align: 'center' })
-    nextY += 16
-  }
-
-  // Location
-  doc.setFontSize(8)
-  doc.setTextColor('#999999')
-  doc.text('LOKASI', pageW / 2, nextY, { align: 'center' })
-  doc.setFontSize(11)
-  doc.setTextColor(CHARCOAL)
-  doc.text(data.location, pageW / 2, nextY + 7, { align: 'center' })
-  nextY += 16
-
-  // ── Festival: list each applicable day with open gate ──
+  // ── 4. Festival: daftar hari sebagai tabel ber-rule ──
   if (data.festivalDays && data.festivalDays.length > 0) {
-    const festivalY = nextY + 2
-
-    doc.setFontSize(8)
-    doc.setTextColor(GOLD)
-    doc.text('HARI PERTUNJUKAN / SHOW DAYS', pageW / 2, festivalY, { align: 'center' })
-
-    // Each day: a row with date + time + (optional) open gate
-    const rowH = 7
-    const listTopY = festivalY + 4
-    const listW = pageW - 60
-    const listX = 30
-
-    // Background card
-    const cardH = data.festivalDays.length * rowH + 8
-    doc.setFillColor(CREAM)
-    doc.roundedRect(listX, listTopY, listW, cardH, 2, 2, 'F')
+    label(doc, 'Hari Pertunjukan / Show Days', MARGIN, y)
+    y += 4
 
     doc.setFontSize(9)
     data.festivalDays.forEach((d: FestivalDayInfo, idx: number) => {
-      const rowY = listTopY + 6 + idx * rowH
-      const dateStr = formatDayShortForPdf(d.date)
-      const timeStr = formatTimeForPdf(d.date)
-      const gateStr = d.openGate ? formatTimeForPdf(d.openGate) : null
-      const labelStr = d.label ? ` · ${d.label}` : ''
+      doc.setDrawColor(LIGHT_RULE)
+      doc.setLineWidth(0.2)
+      doc.line(MARGIN, y, pageW - MARGIN, y)
 
       doc.setFont('helvetica', 'bold')
       doc.setTextColor(CHARCOAL)
-      doc.text(`${dateStr} · ${timeStr}${labelStr}`, listX + 4, rowY)
+      const dayLabel = d.label ? `HARI ${idx + 1} · ${d.label}` : `HARI ${idx + 1}`
+      doc.text(`${dayLabel}`, MARGIN, y + 5)
 
-      if (gateStr) {
+      doc.setFont('helvetica', 'normal')
+      doc.setTextColor(GRAY)
+      doc.text(`${formatDayShortForPdf(d.date)} · ${formatTimeForPdf(d.date)}`, MARGIN + 42, y + 5)
+
+      if (d.openGate) {
         doc.setFont('helvetica', 'normal')
         doc.setTextColor(GOLD)
-        doc.text(`Buka Pintu: ${gateStr}`, listX + listW - 4, rowY, { align: 'right' })
+        doc.text(`Buka Pintu ${formatTimeForPdf(d.openGate)}`, pageW - MARGIN, y + 5, { align: 'right' })
       }
+      y += 8
     })
-
-    nextY = listTopY + cardH + 6
+    doc.line(MARGIN, y, pageW - MARGIN, y)
+    y += 10
   }
 
-  // ── Seat Codes (prominent) ───────────────────────────────
-  const seatY = nextY + 4
+  // ── 5. Nomor kursi — blok tipografi besar ──
+  const seatCodes = data.festivalDays
+    ? [...new Set(data.seatCodes.map((c) => c.split('@')[0]))]
+    : data.seatCodes
+  const seatText = seatCodes.join('   ')
 
-  // Background card for seats
-  const cardPad = 10
-  const seatLabelH = 7
-  const seatCodeH = data.festivalDays ? 14 : 18  // smaller font if festival (longer text)
-  const cardTotalH = seatLabelH + seatCodeH + cardPad * 2
-  const cardW = pageW - 40
-  const cardX = 20
-
-  doc.setFillColor(CHARCOAL)
-  doc.roundedRect(cardX, seatY, cardW, cardTotalH, 3, 3, 'F')
-
-  doc.setFontSize(7)
-  doc.setTextColor(GOLD)
-  doc.text(
-    data.festivalDays ? 'FESTIVAL PASS / KODE TRANSAKSI' : 'NOMOR KURSI  /  SEAT NUMBERS',
-    pageW / 2, seatY + cardPad + 4, { align: 'center' }
-  )
+  label(doc, data.festivalDays ? 'Festival Pass / Kursi' : 'Nomor Kursi / Seat Numbers', MARGIN, y)
+  y += 5
 
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(data.festivalDays ? 14 : 28)
-  doc.setTextColor('#ffffff')
-
-  if (data.festivalDays) {
-    // For festival passes: show deduplicated seat codes (strip the @dayId suffix)
-    const uniqueSeats = [...new Set(data.seatCodes.map((c) => c.split('@')[0]))]
-    doc.text(uniqueSeats.join('    '), pageW / 2, seatY + cardPad + seatLabelH + 10, { align: 'center' })
-  } else {
-    doc.text(data.seatCodes.join('    '), pageW / 2, seatY + cardPad + seatLabelH + 12, { align: 'center' })
-  }
-
-  // ── QR Code ──────────────────────────────────────────────
-  const qrY = seatY + cardTotalH + 10
-  const qrSize = 38
-  const qrX = pageW / 2 - qrSize / 2
-
-  // Add QR code image (base64 data URL)
-  doc.addImage(data.qrCodeDataUrl, 'PNG', qrX, qrY, qrSize, qrSize)
-
-  doc.setFontSize(7)
-  doc.setTextColor('#999999')
-  doc.text('Scan QR Code di pintu masuk', pageW / 2, qrY + qrSize + 5, { align: 'center' })
-
-  // ── Divider ──────────────────────────────────────────────
-  const divY = qrY + qrSize + 12
-  doc.setDrawColor('#e0e0e0')
-  doc.setLineWidth(0.2)
-  doc.line(30, divY, pageW - 30, divY)
-
-  // ── Customer & Amount ────────────────────────────────────
-  const infoY = divY + 8
-
-  // Customer Name
-  doc.setFontSize(7)
-  doc.setTextColor('#999999')
-  doc.text('NAMA PESANAN', 20, infoY)
-  doc.setFont('helvetica', 'bold')
-  doc.setFontSize(11)
+  doc.setFontSize(26)
   doc.setTextColor(CHARCOAL)
-  doc.text(data.customerName, 20, infoY + 7)
 
-  // Transaction ID
-  doc.setFontSize(7)
-  doc.setTextColor('#999999')
-  doc.text('TRANSACTION ID', pageW - 20, infoY, { align: 'right' })
+  // Wrap per chunk kalau kepanjangan, shrink kalau satu kata aja kepanjangan
+  const seatLinesRaw = doc.splitTextToSize(seatText, contentW) as string[]
+  const seatFontSizes = seatLinesRaw.map((line) => fitFont(doc, line, contentW, 26, 9))
+  seatLinesRaw.forEach((line, i) => {
+    doc.setFontSize(seatFontSizes[i])
+    doc.text(line, MARGIN, y + 8)
+    y += Math.max(9, seatFontSizes[i] * 0.42)
+  })
+  y += 8
+
+  // ── 6. Stub scan: rule tebal, info kiri, QR BESAR kanan ──
+  // Pastikan stub mulai di posisi yang punya ruang cukup untuk QR 80mm + caption
+  const stubTop = Math.max(y + 6, pageH - MARGIN - QR_SIZE - 30)
+  doc.setDrawColor(CHARCOAL)
+  doc.setLineWidth(1)
+  doc.line(MARGIN, stubTop, pageW - MARGIN, stubTop)
+
+  const infoX = MARGIN
+  const infoW = qrX - MARGIN - 10
+  let ly = stubTop + 9
+
+  label(doc, 'Nama Pesanan / Ticket Holder', infoX, ly)
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(9)
+  doc.setFontSize(fitFont(doc, data.customerName, infoW, 13, 9))
   doc.setTextColor(CHARCOAL)
-  doc.text(data.transactionId, pageW - 20, infoY + 7, { align: 'right' })
+  const nameLines = doc.splitTextToSize(data.customerName, infoW) as string[]
+  doc.text(nameLines, infoX, ly + 6)
+  ly += 6 + nameLines.length * 5.5 + 5
 
-  // Total Amount
-  const amtY = infoY + 18
-  doc.setFontSize(7)
-  doc.setTextColor('#999999')
-  doc.text('TOTAL PEMBAYARAN', pageW / 2, amtY, { align: 'center' })
+  label(doc, 'Total Pembayaran / Total', infoX, ly)
   doc.setFont('helvetica', 'bold')
-  doc.setFontSize(18)
+  doc.setFontSize(16)
   doc.setTextColor(GOLD)
-  doc.text('Rp ' + data.totalAmount.toLocaleString('id-ID'), pageW / 2, amtY + 10, { align: 'center' })
+  doc.text(`Rp ${data.totalAmount.toLocaleString('id-ID')}`, infoX, ly + 7)
+  ly += 17
 
-  // ── Note ─────────────────────────────────────────────────
-  const noteY = amtY + 22
-
-  doc.setFillColor(CREAM)
-  doc.roundedRect(20, noteY, pageW - 40, 18, 2, 2, 'F')
+  label(doc, 'Transaction ID', infoX, ly)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(fitFont(doc, data.transactionId, infoW, 10, 7))
+  doc.setTextColor(CHARCOAL)
+  doc.text(data.transactionId, infoX, ly + 5.5)
+  ly += 12
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(8)
-  doc.setTextColor('#666666')
-  doc.text('Tunjukkan e-tiket ini ke meja registrasi saat hari H.', pageW / 2, noteY + 8, { align: 'center' })
-  doc.text('Show this e-ticket at the registration desk on the event day.', pageW / 2, noteY + 13, { align: 'center' })
+  doc.setTextColor(GRAY)
+  doc.text('Tunjukkan QR ini di meja registrasi saat hari H.', infoX, ly, { maxWidth: infoW })
+  doc.text('Show this QR at the registration desk on show day.', infoX, ly + 4.5, { maxWidth: infoW })
 
-  // ── Footer ───────────────────────────────────────────────
-  const footerY = pageH - 20
-  doc.setFillColor(DARK_CHARCOAL)
-  doc.rect(0, footerY - 2, pageW, 22, 'F')
+  // QR — bintang utama, 80mm, flush kanan
+  const qrY = stubTop + 8
+  doc.addImage(data.qrCodeDataUrl, 'PNG', qrX, qrY, QR_SIZE, QR_SIZE)
 
-  doc.setFontSize(7)
-  doc.setTextColor(GOLD)
-  doc.text('TEATERAN', pageW / 2, footerY + 5, { align: 'center' })
-  doc.setFontSize(6)
-  doc.setTextColor('#666666')
-  doc.text('teateran.vercel.app  |  E-Tiket ini digenerate secara otomatis dan sah sebagai bukti pembayaran.', pageW / 2, footerY + 11, { align: 'center' })
+  // Bingkai tipis di sekeliling QR (quiet zone guard)
+  doc.setDrawColor(LIGHT_RULE)
+  doc.setLineWidth(0.25)
+  doc.rect(qrX - 3, qrY - 3, QR_SIZE + 6, QR_SIZE + 6)
+
+  // Caption di bawah QR — di-center manual dalam lebar QR
+  label(doc, 'Scan di Pintu Masuk', qrX + QR_SIZE / 2, qrY + QR_SIZE + 8, { align: 'center' })
+
+  // ── 7. Footer minimal ──
+  const footerRule = pageH - 18
+  doc.setDrawColor(LIGHT_RULE)
+  doc.setLineWidth(0.2)
+  doc.line(MARGIN, footerRule, pageW - MARGIN, footerRule)
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(6.5)
+  doc.setTextColor(GRAY)
+  doc.text('E-Tiket digenerate otomatis dan sah sebagai bukti pembayaran.', MARGIN, footerRule + 5)
+  doc.text('www.teateran.site', pageW - MARGIN, footerRule + 5, { align: 'right' })
 
   return Buffer.from(doc.output('arraybuffer'))
 }

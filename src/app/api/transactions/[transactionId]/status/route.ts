@@ -93,7 +93,7 @@ export async function GET(
       )
 
       const qrText = `NAMA: ${transaction.customerName} | KURSI: ${transaction.seatCodes} | KODE TRX: ${transaction.transactionId}`
-      const qrDataUrl = await QRCode.toDataURL(qrText)
+      const qrDataUrl = await QRCode.toDataURL(qrText, { width: 1024 })
 
       await db.transaction.update({
         where: { transactionId },

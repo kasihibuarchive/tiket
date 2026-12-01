@@ -279,7 +279,7 @@ export async function POST(request: NextRequest) {
 
     // Generate QR code
     const qrText = 'NAMA: ' + guestName + ' | KURSI: ' + JSON.stringify(seatCodes) + ' | KODE TRX: ' + transactionId
-    const qrDataUrl = await QRCode.toDataURL(qrText)
+    const qrDataUrl = await QRCode.toDataURL(qrText, { width: 1024 })
 
     // Update transaction with QR code URL
     await db.transaction.update({
