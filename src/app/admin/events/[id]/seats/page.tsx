@@ -442,6 +442,71 @@ function GaZoneManagementPanel({
     }
   }
 
+  // ─── Edit harga paket (PriceCategory) inline ────────────────────────
+  // Saves via PUT /api/admin/events/:id with the FULL priceCategories array
+  // (PUT matches by name; sending all categories prevents the "delete removed
+  // categories" step from dropping packages that aren't in the payload).
+  const [savingPriceForZone, setSavingPriceForZone] = useState<Record<string, boolean>>({})
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({})
+  async function handleUpdatePrice(zone: GaZoneDef, raw: string) {
+    const pc = findMatchingPC(zone)
+    if (!pc) {
+      alert('Zona ini belum terhubung ke kategori harga mana pun.\nKlik "Sync dari Kategori" dulu untuk menghubungkan.')
+      return
+    }
+    const cleaned = raw.replace(/[^0-9]/g, '')
+    const newPrice = Number(cleaned)
+    if (!cleaned || Number.isNaN(newPrice) || newPrice < 0 || newPrice === pc.price) {
+      // Clear draft (revert to current price display)
+      setPriceDrafts(prev => { const n = { ...prev }; delete n[zone.name]; return n })
+      return
+    }
+
+    setSavingPriceForZone(prev => ({ ...prev, [zone.name]: true }))
+    const prevPrice = pc.price
+    // Optimistic update
+    setPriceCategories(prev => prev.map(p => (p.id === pc.id ? { ...p, price: newPrice } : p)))
+    try {
+      const payload = priceCategories.map(p =>
+        p.id === pc.id
+          ? {
+              name: p.name,
+              price: newPrice,
+              colorCode: p.colorCode,
+              ...(p.packageType !== undefined ? { packageType: p.packageType } : {}),
+              ...(p.applicableDayIds !== undefined
+                ? { applicableDayIds: p.applicableDayIds ? JSON.stringify(p.applicableDayIds) : null }
+                : {}),
+            }
+          : {
+              name: p.name,
+              price: p.price,
+              colorCode: p.colorCode,
+              ...(p.packageType !== undefined ? { packageType: p.packageType } : {}),
+              ...(p.applicableDayIds !== undefined
+                ? { applicableDayIds: p.applicableDayIds ? JSON.stringify(p.applicableDayIds) : null }
+                : {}),
+            }
+      )
+      const res = await fetch(`/api/admin/events/${eventId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ priceCategories: payload }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        alert(data.error || 'Gagal menyimpan harga')
+        setPriceCategories(prev => prev.map(p => (p.id === pc.id ? { ...p, price: prevPrice } : p)))
+      }
+    } catch {
+      alert('Gagal menyimpan harga')
+      setPriceCategories(prev => prev.map(p => (p.id === pc.id ? { ...p, price: prevPrice } : p)))
+    } finally {
+      setSavingPriceForZone(prev => ({ ...prev, [zone.name]: false }))
+      setPriceDrafts(prev => { const n = { ...prev }; delete n[zone.name]; return n })
+    }
+  }
+
   // ─── Toggle applicable day for a zone's PriceCategory ──────────────
   // dayId === null  → set to FULL pass (applicableDayIds = null, valid all days)
   // dayId === string → toggle that day in/out of applicableDayIds
@@ -1049,9 +1114,32 @@ function GaZoneManagementPanel({
                       </Button>
                     </div>
 
-                    <span className="text-xs font-medium text-charcoal min-w-[80px] text-right">
-                      Rp {zone.price.toLocaleString('id-ID')}
-                    </span>
+                    {/* Harga — editable inline, auto-save ke PriceCategory */}
+                    {(() => {
+                      const isSavingPrice = !!savingPriceForZone[zone.name]
+                      const draft = priceDrafts[zone.name]
+                      const linkedPc = findMatchingPC(zone)
+                      const displayPrice = linkedPc ? linkedPc.price : zone.price
+                      return (
+                        <div className="flex items-center gap-1 min-w-[120px] justify-end">
+                          {isSavingPrice && <Loader2 className="w-3 h-3 animate-spin text-gold shrink-0" />}
+                          <span className="text-xs text-muted-foreground">Rp</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draft !== undefined ? draft : displayPrice.toLocaleString('id-ID')}
+                            onChange={(e) => setPriceDrafts(prev => ({ ...prev, [zone.name]: e.target.value }))}
+                            onBlur={(e) => handleUpdatePrice(zone, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+                            }}
+                            className="w-24 h-7 px-2 text-xs font-medium text-charcoal text-right rounded border border-border/50 bg-white focus:outline-none focus:ring-1 focus:ring-gold/30 focus:border-gold/50"
+                            title="Klik untuk edit harga — auto-save saat Enter/klik di luar"
+                            placeholder="0"
+                          />
+                        </div>
+                      )
+                    })()}
                     {/* Kunci Penjualan toggle — ALWAYS visible.
                         If no matching PriceCategory is found, button is shown in
                         'unlinked' state and prompts admin to Sync dari Kategori first. */}

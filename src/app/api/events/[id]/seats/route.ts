@@ -57,9 +57,9 @@ export async function GET(
           // Look up all price categories and filter by applicableDayIds
           const allPcs = await db.priceCategory.findMany({
             where: { eventId: id },
-            select: { id: true, applicableDayIds: true },
+            select: { id: true, name: true, applicableDayIds: true },
           })
-          festivalApplicablePriceCategoryIds = allPcs
+          const applicablePcs = allPcs
             .filter((pc) => {
               // null applicableDayIds = FULL pass = applies to all days
               if (!pc.applicableDayIds) return true
@@ -70,14 +70,22 @@ export async function GET(
                 return false
               }
             })
-            .map((pc) => pc.id)
+          festivalApplicablePriceCategoryIds = applicablePcs.map((pc) => pc.id)
+          // Zone names of applicable packages — used to include restored seats
+          // that have priceCategoryId = NULL but zoneName === package name
+          // (restore-seats may fail to link the category, leaving it null).
+          const applicableZoneNames = applicablePcs.map((pc) => pc.name)
 
           if (festivalApplicablePriceCategoryIds.length === 0) {
             // No package applies to this day → return empty seats
             return { seats: [], priceCategories: [] }
           }
 
-          seatWhere.priceCategoryId = { in: festivalApplicablePriceCategoryIds }
+          seatWhere.OR = [
+            { priceCategoryId: { in: festivalApplicablePriceCategoryIds } },
+            // Fallback: restored/orphan seats with no linked category, matched by zone name
+            { priceCategoryId: null, zoneName: { in: applicableZoneNames } },
+          ]
         } else {
           // REGULAR: filter seats by eventShowDateId (existing behavior)
           seatWhere.eventShowDateId = showDateId
