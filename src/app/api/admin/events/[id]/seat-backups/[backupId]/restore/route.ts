@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { logActivity } from '@/lib/activity-log'
-import { restoreSeatBackup } from '@/lib/seat-backup'
+import { createSeatBackup, restoreSeatBackup } from '@/lib/seat-backup'
 
 // ─── POST: restore seats from a snapshot ─────────────────────────────────────
 // Upsert by original seat id — status/kode/posisi/kategori kembali persis
 // seperti saat backup dibuat, dan referensi Transaction tetap valid.
 // Seats yang ada SEKARANG tapi tidak ada di snapshot TIDAK dihapus (dilaporkan).
+// Sebelum restore, kondisi kursi saat ini di-snapshot dulu (RESTORE_SEATS)
+// supaya hasil restore sendiri bisa di-undo dari panel Backup.
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string; backupId: string }> }
@@ -18,6 +20,10 @@ export async function POST(
     if (!event) {
       return NextResponse.json({ error: 'Event not found' }, { status: 404 })
     }
+
+    // FTRN#5 safety net: snapshot the CURRENT state first — makes this
+    // restore itself undoable from the same panel.
+    await createSeatBackup(id, 'RESTORE_SEATS', 'Sebelum restore dari backup')
 
     const result = await restoreSeatBackup(id, backupId)
 
