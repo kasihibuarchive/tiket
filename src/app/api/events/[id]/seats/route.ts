@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db, withDbRetry } from '@/lib/db'
+import {
+  getApplicablePriceCategories,
+  parseApplicableDayIds,
+} from '@/lib/seat-filter'
 
 export async function GET(
   request: NextRequest,
@@ -54,22 +58,13 @@ export async function GET(
 
       if (showDateId) {
         if (isFestival) {
-          // Look up all price categories and filter by applicableDayIds
+          // Look up all price categories, filter by applicableDayIds via the
+          // SHARED helper (single source of truth — jangan diduplikasi lagi!)
           const allPcs = await db.priceCategory.findMany({
             where: { eventId: id },
             select: { id: true, name: true, applicableDayIds: true },
           })
-          const applicablePcs = allPcs
-            .filter((pc) => {
-              // null applicableDayIds = FULL pass = applies to all days
-              if (!pc.applicableDayIds) return true
-              try {
-                const ids = JSON.parse(pc.applicableDayIds) as string[]
-                return Array.isArray(ids) && ids.includes(showDateId)
-              } catch {
-                return false
-              }
-            })
+          const applicablePcs = getApplicablePriceCategories(allPcs, showDateId)
           festivalApplicablePriceCategoryIds = applicablePcs.map((pc) => pc.id)
           // Zone names of applicable packages — used to include restored seats
           // that have priceCategoryId = NULL but zoneName === package name
@@ -146,10 +141,8 @@ export async function GET(
 
       return { seats: seatMap, priceCategories: priceCategories.map(pc => ({
         ...pc,
-        // Parse applicableDayIds from JSON string to array for frontend
-        applicableDayIds: pc.applicableDayIds
-          ? (() => { try { return JSON.parse(pc.applicableDayIds) as string[] } catch { return null } })()
-          : null,
+        // Parse applicableDayIds dari JSON string ke array — via helper bersama
+        applicableDayIds: parseApplicableDayIds(pc.applicableDayIds),
       })) }
     })
 

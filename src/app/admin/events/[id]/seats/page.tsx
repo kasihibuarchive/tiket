@@ -18,6 +18,7 @@ import {
 import { StageRenderer, ObjectsOverlay } from '@/lib/stage-renderer'
 import { parseLayoutData, type ParsedLayout } from '@/lib/seat-layout'
 import { CanvasSeatLayout } from '@/components/canvas-seat-layout'
+import { filterSeatsForShowDay } from '@/lib/seat-filter'
 
 const CATEGORY_CONFIG: Record<string, { icon: typeof Crown; label: string; defaultColor: string }> = {
   VIP: { icon: Crown, label: 'VIP', defaultColor: '#C8A951' },
@@ -2021,28 +2022,12 @@ export default function SeatEditorPage() {
     return groups
   }, [allSeats, activeShowDate, showDates.length])
 
-  // Filter seats based on selected day.
-  // - REGULAR events: match explicit eventShowDateId on the seat.
-  // - FESTIVAL events: seats have NO eventShowDateId — filter by whether the
-  //   seat's priceCategory.applicableDayIds includes the selected day's id
-  //   (or applicableDayIds is null = FULL pass, valid all days).
-  // Note: read the category id from BOTH priceCategoryId and priceCategory.id —
-  // older cached responses may only carry the priceCategory object.
+  // Filter seats based on selected day — logika via helper BERSAMA
+  // (src/lib/seat-filter.ts) yang juga dipakai API /api/events/[id]/seats.
+  // Dulu logika ini diduplikasi client & server dan beda kecil di antara
+  // keduanya memicu rangkaian regresi "kursi hilang" (3114275 → b10f459 → 4223486).
   const seats = useMemo(() => {
-    if (!activeShowDate) return allSeats
-    const isFestival = eventInfo?.eventMode === 'FESTIVAL'
-    if (!isFestival) {
-      return allSeats.filter(s => s.eventShowDateId === activeShowDate.id)
-    }
-    const pcMap = new Map(priceCategories.map(pc => [pc.id, pc]))
-    return allSeats.filter(s => {
-      const seatPcId = s.priceCategoryId || s.priceCategory?.id || null
-      if (!seatPcId) return false
-      const pc = pcMap.get(seatPcId)
-      if (!pc) return false
-      if (!pc.applicableDayIds) return true // FULL pass
-      return pc.applicableDayIds.includes(activeShowDate.id)
-    })
+    return filterSeatsForShowDay(allSeats, priceCategories, activeShowDate?.id, eventInfo?.eventMode)
   }, [allSeats, activeShowDate, eventInfo?.eventMode, priceCategories])
 
   useEffect(() => {
