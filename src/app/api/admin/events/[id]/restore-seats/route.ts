@@ -64,7 +64,7 @@ export async function POST(
     )
 
     // ─── 2. Parse seatCodes from each transaction ───────────────────
-    type Plan = { seatCode: string; status: 'SOLD' | 'INVITATION'; from: string }
+    type Plan = { seatCode: string; status: 'SOLD' | 'INVITATION'; from: string; showDateId: string | null }
     const plan: Plan[] = []
     const parseErrors: string[] = []
 
@@ -86,7 +86,7 @@ export async function POST(
       const status: 'SOLD' | 'INVITATION' = isComplimentary ? 'INVITATION' : 'SOLD'
 
       for (const code of codes) {
-        plan.push({ seatCode: code, status, from: tx.transactionId })
+        plan.push({ seatCode: code, status, from: tx.transactionId, showDateId: tx.showDateId })
       }
     }
 
@@ -110,8 +110,8 @@ export async function POST(
     //     old seatCode, marked SOLD/INVITATION. Preserves buyer linkage.
     const toSold: string[] = []       // seat IDs to update
     const toInvitation: string[] = [] // seat IDs to update
-    const toCreateSold: { seatCode: string; from: string }[] = []
-    const toCreateInvitation: { seatCode: string; from: string }[] = []
+    const toCreateSold: { seatCode: string; from: string; showDateId: string | null }[] = []
+    const toCreateInvitation: { seatCode: string; from: string; showDateId: string | null }[] = []
     const alreadyCorrect: string[] = []
     const orphans: string[] = []      // codes in transactions but no matching seat
 
@@ -130,8 +130,8 @@ export async function POST(
       if (!seat) {
         // Orphan: seat doesn't exist (likely zone renamed during regenerate)
         if (createMissing) {
-          if (item.status === 'SOLD') toCreateSold.push({ seatCode: item.seatCode, from: item.from })
-          else toCreateInvitation.push({ seatCode: item.seatCode, from: item.from })
+          if (item.status === 'SOLD') toCreateSold.push({ seatCode: item.seatCode, from: item.from, showDateId: item.showDateId })
+          else toCreateInvitation.push({ seatCode: item.seatCode, from: item.from, showDateId: item.showDateId })
         } else {
           orphans.push(`${item.seatCode} (from ${item.from})`)
         }
@@ -233,7 +233,9 @@ export async function POST(
           const isInvitation = toCreateInvitation.some(t => t.seatCode === c.seatCode)
           return {
             eventId: id,
-            eventShowDateId: null,
+            // Tie to the show date the ticket was bought for — regular-mode
+            // filters query by eventShowDateId, NULL seats would be invisible.
+            eventShowDateId: c.showDateId || null,
             seatCode: c.seatCode,
             status: (isInvitation ? 'INVITATION' : 'SOLD') as 'INVITATION' | 'SOLD',
             row: zoneName,

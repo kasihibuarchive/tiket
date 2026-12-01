@@ -294,30 +294,25 @@ export async function POST(
     })
 
     // ─── Seat inventory: ONE pool of seats, NOT duplicated per day ────
-    // Multi-day is just metadata — applicableDayIds on each PriceCategory
-    // determines which days a ticket grants access to. We do NOT multiply
-    // seats by the number of show dates.
+    // FESTIVAL: seats are event-wide (eventShowDateId = NULL) — which days a
+    // ticket grants access to is metadata on PriceCategory.applicableDayIds,
+    // and the seats/list/lock APIs filter by applicableDayIds instead.
     //
-    // Mental model:
-    //   - 1 tiket "Day 2"     = 1 seat in zone "Day 2"
-    //   - 1 tiket "Day 2&3"   = 1 seat in zone "Day 2&3" (valid for 2 days)
-    //   - 1 tiket "FULL Pass" = 1 seat in zone "FULL Pass" (valid all days)
-    //
-    // Each PriceCategory IS its own tiket pool. Selling a Day 2 tiket does
-    // not reduce the FULL Pass pool. The pools are independent.
-    //
-    // Seats are created WITHOUT eventShowDateId — the linkage to days is
-    // done via PriceCategory.applicableDayIds, which the check-in / scan
-    // logic reads to know which days the ticket grants access to.
-    //
-    // For single-show-date events, we still don't set eventShowDateId on
-    // the seat — the relation is implicit via the event itself.
+    // REGULAR: the whole read/lock/checkout chain still filters seats by
+    // eventShowDateId. So for a single-show-date regular event we MUST tie
+    // seats to that date — otherwise every per-date query returns 0 rows and
+    // the seats are invisible AND unpurchasable (this broke "Pelajaran").
+    // Multi-show-date regular events keep NULL (use festival mode for
+    // multi-day events instead).
+
+    const regularSingleDateId =
+      event.eventMode !== 'FESTIVAL' && showDates.length === 1 ? showDates[0].id : null
 
     const result = await db.seat.createMany({
       skipDuplicates: true,
       data: uniqueSeatData.map((s) => ({
         eventId: id,
-        eventShowDateId: null,  // ← never tie a seat to a specific day
+        eventShowDateId: regularSingleDateId,
         seatCode: s.seatCode,
         status: s.status as 'AVAILABLE',
         row: s.row,
